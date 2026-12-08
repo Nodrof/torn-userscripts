@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Smart Stock Vault - local
 // @namespace    smart.torn.tools
-// @version      10.3.1.2
+// @version      10.3.1.3
 // @description  Stock vault for Torn — spread, rebalance, withdraw, P&L, blocks, swing trading. Smart series UI.
 // @author       Noobler
 // @homepageURL  https://greasyfork.org/en/scripts/564798-smart-stock-vault
@@ -1089,7 +1089,29 @@
     }
     return new Error("Torn API error");
   }
-  function tornGet(path, params, apiKey) {
+  // Shared per-script request pacing: at most 60 starts per rolling minute.
+  var tornApiQueue = Promise.resolve();
+  var tornApiStarts = [];
+  function reserveTornApiCall() {
+    const turn = tornApiQueue.then(async () => {
+      while (true) {
+        const now = Date.now();
+        tornApiStarts = tornApiStarts.filter((t) => now - t < 60000);
+        const last = tornApiStarts[tornApiStarts.length - 1];
+        const wait = Math.max(0, last === undefined ? 0 : last + 1000 - now,
+          tornApiStarts.length >= 60 ? tornApiStarts[0] + 60000 - now : 0);
+        if (!wait) {
+          tornApiStarts.push(now);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+    });
+    tornApiQueue = turn.catch(() => {});
+    return turn;
+  }
+  async function tornGet(path, params, apiKey) {
+    await reserveTornApiCall();
     const url = new URL(`${API_BASE}/${path.replace(/^\//, "")}`);
     url.searchParams.set("key", apiKey);
     for (const [key, value] of Object.entries(params ?? {})) {
@@ -2420,6 +2442,7 @@
       // Per-stock cost basis tracking { symbol: { totalShares: 0, totalCost: 0, lots: [] } }
       realizedPL: 0,
       // Total realized profit/loss
+      lastSuccessfulSync: 0,
       lastFullSync: 0
       // Timestamp of last full sync
     };
@@ -2913,8 +2936,8 @@
                     <span>${pos.shares.toLocaleString()} shares</span>
                 </div>
                 <div class="swing-pos-row">
-                    <span class="swing-stop">Stop: $${pos.stopPrice.toFixed(2)} (-${pos.stopPercent}%)</span>
-                    <span class="swing-target">Target: $${pos.targetPrice.toFixed(2)} (+${pos.targetPercent}%)</span>
+                    <span class="swing-stop">Stop: $${pos.stopPrice.toFixed(2)} (-${Number(pos.stopPercent).toFixed(2)}%)</span>
+                    <span class="swing-target">Target: $${pos.targetPrice.toFixed(2)} (+${Number(pos.targetPercent).toFixed(2)}%)</span>
                 </div>
                 <div class="swing-pos-progress">
                     <div class="swing-progress-bar">
@@ -3926,7 +3949,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
             <label>Merge into existing ${pos.symbol} position</label>
             <div class="merge-existing-info">
                 Position: ${pos.shares.toLocaleString()} shares @ $${pos.entryPrice.toFixed(2)} (avg)
-                <br>Target: ${pos.targetPercent}% | Stop: ${pos.stopPercent}%
+                <br>Target: ${Number(pos.targetPercent).toFixed(2)}% | Stop: ${Number(pos.stopPercent).toFixed(2)}%
             </div>
         </div>
         <div class="form-group merge-shares-context">
@@ -4272,6 +4295,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
       allTransactions.sort((a, b) => a.timestamp - b.timestamp);
       const existingIds = new Set(portfolioData.transactions.map((t) => t.id));
       const newTransactions = allTransactions.filter((t) => !existingIds.has(t.id));
+      portfolioData.lastSuccessfulSync = Date.now();
       if (newTransactions.length === 0) {
         return { added: 0, success: await savePortfolioData() };
       }
@@ -4516,6 +4540,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
       portfolioData.lastSyncTimestamp = allTransactions[allTransactions.length - 1].timestamp;
       recalculateCostBasis();
       portfolioData.lastFullSync = Date.now();
+      portfolioData.lastSuccessfulSync = portfolioData.lastFullSync;
       if (!await savePortfolioData()) return { success: false, error: "Storage write failed" };
       if (statusCallback) {
         statusCallback(`Synced ${allTransactions.length} transactions`);
@@ -4813,6 +4838,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
       });
     }
     async function tornApiFetch(url) {
+      if (new URL(url).hostname === "api.torn.com") await reserveTornApiCall();
       const xhr = resolveGmXhr();
       if (xhr) {
         return await new Promise((resolve, reject) => {
@@ -6035,7 +6061,8 @@ P&L: ${formatMoney(trade.pnl)}`)) {
       if (!minimalMode && (mod.portfolio || mod.stocks)) {
         plData = calculatePortfolioPL();
         hasPortfolioData = portfolioData.transactions.length > 0;
-        lastSyncDate = portfolioData.lastFullSync > 0 ? new Date(portfolioData.lastFullSync).toLocaleDateString() : "Never";
+        const lastSuccessful = Math.max(portfolioData.lastSuccessfulSync || 0, portfolioData.lastFullSync || 0);
+        lastSyncDate = lastSuccessful > 0 ? new Date(lastSuccessful).toLocaleString() : "Never";
         currentPeriod = localStorage.getItem("alfa_pl_period") || "all";
         periodPL = calculatePeriodPL(currentPeriod);
       }
@@ -9639,7 +9666,8 @@ P&L: ${formatMoney(trade.pnl)}`)) {
             lastSyncTimestamp: 0,
             costBasis: {},
             realizedPL: 0,
-            lastFullSync: 0
+            lastSuccessfulSync: 0,
+      lastFullSync: 0
           };
           if (!await savePortfolioData()) return;
           $("#alfa-modal-overlay").remove();
