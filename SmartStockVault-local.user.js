@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Smart Stock Vault - local
 // @namespace    smart.torn.tools
-// @version      10.3.1
+// @version      10.3.1.2
 // @description  Stock vault for Torn — spread, rebalance, withdraw, P&L, blocks, swing trading. Smart series UI.
 // @author       Noobler
 // @homepageURL  https://greasyfork.org/en/scripts/564798-smart-stock-vault
@@ -2205,7 +2205,34 @@
   };
 
   // src/stocks/legacy-app.js
-  function bootstrapStocksApp(opts = {}) {
+  async function bootstrapStocksApp(opts = {}) {
+    const nativeStore = typeof PDA_storage !== "undefined" ? PDA_storage : window.PDA_storage;
+    const native = nativeStore && typeof nativeStore.get === "function" && typeof nativeStore.set === "function";
+    let writeQueue = Promise.resolve();
+    async function readTracking(key) {
+      if (native) {
+        const value = await nativeStore.get(key, null);
+        if (value !== null && value !== undefined) return typeof value === "string" ? JSON.parse(value) : value;
+      }
+      const raw = localStorage.getItem(key);
+      if (raw === null) return null;
+      const value = JSON.parse(raw);
+      if (native) await nativeStore.set(key, value);
+      return value;
+    }
+    function writeTracking(key, value) {
+      const snapshot = JSON.stringify(value);
+      const job = writeQueue.then(async () => {
+        if (native) await nativeStore.set(key, JSON.parse(snapshot));
+        else localStorage.setItem(key, snapshot);
+      });
+      writeQueue = job.catch(() => {});
+      return job;
+    }
+    function storageFailure(e) {
+      console.error("Smart Stock Vault storage failure", e);
+      alert("Smart Stock Vault: data could not be saved or loaded. Do not rely on unsaved positions. " + (e.code || e.name || "Storage error"));
+    }
     var $;
     const MOUNT_SELECTOR = opts.mountRoot || "#smart-stocks-root";
     function resolveJQuery() {
@@ -2397,12 +2424,13 @@
       // Timestamp of last full sync
     };
     try {
-      let savedPortfolio = JSON.parse(localStorage.getItem("alfa_portfolio_data"));
+      let savedPortfolio = await readTracking("alfa_portfolio_data");
       if (savedPortfolio) {
         portfolioData = { ...portfolioData, ...savedPortfolio };
       }
     } catch (e) {
-      console.error("Failed to load portfolio data:", e);
+      storageFailure(e);
+      return;
     }
     let swingTradeData = {
       activePositions: [],
@@ -2446,7 +2474,7 @@
       lastSignalCheck: 0
     };
     try {
-      let savedSwingData = JSON.parse(localStorage.getItem("alfa_swing_trades"));
+      let savedSwingData = await readTracking("alfa_swing_trades");
       if (savedSwingData) {
         swingTradeData = { ...swingTradeData, ...savedSwingData };
         swingTradeData.completedTrades.forEach((t) => {
@@ -2454,17 +2482,18 @@
         });
       }
     } catch (e) {
-      console.error("Failed to load swing trade data:", e);
+      storageFailure(e);
+      return;
     }
     let lastClosedPosition = null;
     let undoCloseTimeout = null;
     function saveSwingTradeData() {
-      localStorage.setItem("alfa_swing_trades", JSON.stringify(swingTradeData));
+      return writeTracking("alfa_swing_trades", swingTradeData).then(() => true, (e) => { storageFailure(e); return false; });
     }
     function generateTradeId() {
       return `ST_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
     }
-    function addSwingPosition(symbol, entryPrice, shares, targetPercent = null, stopPercent = null, notes = "", targetPrice = null, stopPrice = null) {
+    async function addSwingPosition(symbol, entryPrice, shares, targetPercent = null, stopPercent = null, notes = "", targetPrice = null, stopPrice = null) {
       const settings = swingTradeData.settings;
       targetPercent = targetPercent ?? settings.defaultTargetPercent;
       stopPercent = stopPercent ?? settings.defaultStopPercent;
@@ -2501,7 +2530,7 @@
         currentPLPercent: 0
       };
       swingTradeData.activePositions.push(position);
-      saveSwingTradeData();
+      if (!await saveSwingTradeData()) return null;
       return position;
     }
     function updatePositionPrice(positionId, currentPrice, opts2 = {}) {
@@ -3686,7 +3715,11 @@ P&L: ${formatMoney(trade.pnl)}`)) {
           alert("Please enter a valid amount");
           return;
         }
-        addSwingPosition(sym, finalEntry, finalShares, targetPercent, stopPercent, notes, targetPrice, stopPrice);
+        if (!await addSwingPosition(sym, finalEntry, finalShares, targetPercent, stopPercent, notes, targetPrice, stopPrice)) {
+          closeModal();
+          updateVaultDisplay(true);
+          return;
+        }
         closeModal();
         updateVaultDisplay(true);
         $("#swing-positions-list").html(renderSwingPositions());
@@ -4106,11 +4139,13 @@ P&L: ${formatMoney(trade.pnl)}`)) {
       });
       $("#edit-cancel").on("click", closeModal);
     }
-    function savePortfolioData() {
+    async function savePortfolioData() {
       try {
-        localStorage.setItem("alfa_portfolio_data", JSON.stringify(portfolioData));
+        await writeTracking("alfa_portfolio_data", portfolioData);
+        return true;
       } catch (e) {
-        console.error("Failed to save portfolio data:", e);
+        storageFailure(e);
+        return false;
       }
     }
     async function fetchStockTransactionLogs(fullSync = false, statusCallback = null) {
@@ -4231,14 +4266,14 @@ P&L: ${formatMoney(trade.pnl)}`)) {
         return { success: false, error: e.message };
       }
     }
-    function processTransactions(fetchResult) {
+    async function processTransactions(fetchResult) {
       if (!fetchResult.success) return;
       const allTransactions = [...fetchResult.buys, ...fetchResult.sells];
       allTransactions.sort((a, b) => a.timestamp - b.timestamp);
       const existingIds = new Set(portfolioData.transactions.map((t) => t.id));
       const newTransactions = allTransactions.filter((t) => !existingIds.has(t.id));
       if (newTransactions.length === 0) {
-        return { added: 0 };
+        return { added: 0, success: await savePortfolioData() };
       }
       portfolioData.transactions.push(...newTransactions);
       portfolioData.transactions.sort((a, b) => a.timestamp - b.timestamp);
@@ -4247,8 +4282,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
         portfolioData.lastSyncTimestamp = latest.timestamp;
       }
       recalculateCostBasis();
-      savePortfolioData();
-      return { added: newTransactions.length };
+      return { added: newTransactions.length, success: await savePortfolioData() };
     }
     function getLooseSharesAvgPrice(symbol, looseShares) {
       const basis = portfolioData.costBasis[symbol];
@@ -4482,7 +4516,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
       portfolioData.lastSyncTimestamp = allTransactions[allTransactions.length - 1].timestamp;
       recalculateCostBasis();
       portfolioData.lastFullSync = Date.now();
-      savePortfolioData();
+      if (!await savePortfolioData()) return { success: false, error: "Storage write failed" };
       if (statusCallback) {
         statusCallback(`Synced ${allTransactions.length} transactions`);
       }
@@ -4492,7 +4526,8 @@ P&L: ${formatMoney(trade.pnl)}`)) {
       if (statusCallback) statusCallback("Checking for new transactions...");
       const result = await fetchStockTransactionLogs(false, statusCallback);
       if (result.success) {
-        const processed = processTransactions(result);
+        const processed = await processTransactions(result);
+        if (!processed?.success) return { success: false, error: "Storage write failed" };
         if (statusCallback) {
           if (processed && processed.added > 0) {
             statusCallback(`Added ${processed.added} new transactions`);
@@ -9597,7 +9632,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
       $("#tx-export-btn").on("click", function() {
         exportTransactionCSV();
       });
-      $("#tx-clear-btn").on("click", function() {
+      $("#tx-clear-btn").on("click", async function() {
         if (confirm("This will clear ALL portfolio tracking data. You can re-sync at any time. Continue?")) {
           portfolioData = {
             transactions: [],
@@ -9606,7 +9641,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
             realizedPL: 0,
             lastFullSync: 0
           };
-          savePortfolioData();
+          if (!await savePortfolioData()) return;
           $("#alfa-modal-overlay").remove();
           updateVaultDisplay();
         }
@@ -12149,7 +12184,7 @@ textarea.alfa-input { height: auto; min-height: 60px; }
       ]
     });
     panel.ensureMounted();
-    bootstrapStocksApp({
+    await bootstrapStocksApp({
       mountRoot: "#smart-stocks-root",
       registerSettings: (open) => {
         openVaultSettings = open;
