@@ -2,6 +2,8 @@
 // @name         Smart Stock Vault - local
 // @namespace    smart.torn.tools
 // @version      10.3.1.3
+// @updateURL    https://raw.githubusercontent.com/Nodrof/torn-userscripts/main/SmartStockVault-local.user.js
+// @downloadURL  https://raw.githubusercontent.com/Nodrof/torn-userscripts/main/SmartStockVault-local.user.js
 // @description  Stock vault for Torn — spread, rebalance, withdraw, P&L, blocks, swing trading. Smart series UI.
 // @author       Noobler
 // @homepageURL  https://greasyfork.org/en/scripts/564798-smart-stock-vault
