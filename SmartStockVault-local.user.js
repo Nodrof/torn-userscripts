@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Smart Stock Vault - local
 // @namespace    smart.torn.tools
-// @version      10.3.1.3
+// @version      10.3.1.4
 // @updateURL    https://raw.githubusercontent.com/Nodrof/torn-userscripts/main/SmartStockVault-local.user.js
 // @downloadURL  https://raw.githubusercontent.com/Nodrof/torn-userscripts/main/SmartStockVault-local.user.js
 // @description  Stock vault for Torn — spread, rebalance, withdraw, P&L, blocks, swing trading. Smart series UI.
@@ -17,6 +17,7 @@
 // @connect      tornsy.com
 // @connect      api.torn.com
 // @connect      api.greasyfork.org
+// @connect      raw.githubusercontent.com
 // @run-at       document-idle
 // @license      MIT
 // ==/UserScript==
@@ -1094,13 +1095,23 @@
   // Shared per-script request pacing: at most 60 starts per rolling minute.
   var tornApiQueue = Promise.resolve();
   var tornApiStarts = [];
+  var tornApiPauseUntil = 0;
+  async function withTornRateLimit(request) {
+    for (let attempt = 0; ; attempt++) {
+      await reserveTornApiCall();
+      const data = await request();
+      if (Number(data?.error?.code) !== 5) return data;
+      tornApiPauseUntil = Math.max(tornApiPauseUntil, Date.now() + 60000);
+      if (attempt >= 2) return data;
+    }
+  }
   function reserveTornApiCall() {
     const turn = tornApiQueue.then(async () => {
       while (true) {
         const now = Date.now();
         tornApiStarts = tornApiStarts.filter((t) => now - t < 60000);
         const last = tornApiStarts[tornApiStarts.length - 1];
-        const wait = Math.max(0, last === undefined ? 0 : last + 1000 - now,
+        const wait = Math.max(0, tornApiPauseUntil - now, last === undefined ? 0 : last + 1000 - now,
           tornApiStarts.length >= 60 ? tornApiStarts[0] + 60000 - now : 0);
         if (!wait) {
           tornApiStarts.push(now);
@@ -1113,7 +1124,6 @@
     return turn;
   }
   async function tornGet(path, params, apiKey) {
-    await reserveTornApiCall();
     const url = new URL(`${API_BASE}/${path.replace(/^\//, "")}`);
     url.searchParams.set("key", apiKey);
     for (const [key, value] of Object.entries(params ?? {})) {
@@ -1121,7 +1131,7 @@
         url.searchParams.set(key, String(value));
       }
     }
-    return new Promise((resolve, reject) => {
+    const json = await withTornRateLimit(() => new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
         method: "GET",
         url: url.toString(),
@@ -1129,11 +1139,6 @@
         onload: (response) => {
           try {
             const json = JSON.parse(response.responseText || "{}");
-            const apiError = parseTornError(json);
-            if (apiError) {
-              reject(apiError);
-              return;
-            }
             resolve(json);
           } catch (error) {
             reject(error instanceof Error ? error : new Error("Invalid API response"));
@@ -1142,7 +1147,10 @@
         onerror: () => reject(new Error("Network error")),
         ontimeout: () => reject(new Error("API request timed out"))
       });
-    });
+    }));
+    const apiError = parseTornError(json);
+    if (apiError) throw apiError;
+    return json;
   }
   var api = {
     loadSettings,
@@ -1179,7 +1187,8 @@
   var CHECK_TIMEOUT_MS = 1e4;
   var SCRIPT_INFO = {
     stocks: {
-      name: "Smart Stock Vault",
+      name: "Smart Stock Vault - local",
+      localUrl: "https://raw.githubusercontent.com/Nodrof/torn-userscripts/main/SmartStockVault-local.user.js",
       guide: `${GUIDES}/vault/`,
       forum: "https://www.torn.com/forums.php#/p=threads&f=67&t=16535978&b=0&a=0",
       gfId: 564798,
@@ -1208,8 +1217,8 @@
     }
   };
   function getCurrentVersion() {
-    if ("10.3.1") {
-      return "10.3.1";
+    if ("10.3.1.4") {
+      return "10.3.1.4";
     }
     try {
       if (typeof GM_info !== "undefined" && GM_info?.script?.version) {
@@ -1233,10 +1242,10 @@
     return 0;
   }
   function cacheKey(key) {
-    return `about.${key}.latest`;
+    return `about.${key}.local.latest`;
   }
   function failKey(key) {
-    return `about.${key}.failedAt`;
+    return `about.${key}.local.failedAt`;
   }
   function readCache(key) {
     const raw = getLocal(cacheKey(key), null);
@@ -1265,7 +1274,7 @@
       checkedAt: cached.checkedAt
     };
   }
-  function fetchJson(url) {
+  function fetchJson(url, raw = false) {
     const viaGm = () => new Promise((resolve, reject) => {
       if (typeof GM_xmlhttpRequest !== "function") {
         reject(new Error("GM_xmlhttpRequest unavailable"));
@@ -1282,7 +1291,7 @@
               reject(new Error(`HTTP ${res.status}`));
               return;
             }
-            resolve(JSON.parse(res.responseText));
+            resolve(raw ? res.responseText : JSON.parse(res.responseText));
           } catch (err) {
             reject(err);
           }
@@ -1298,7 +1307,7 @@
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
         }
-        return res.json();
+        return raw ? res.text() : res.json();
       }).finally(() => {
         if (timer) {
           window.clearTimeout(timer);
@@ -1334,7 +1343,8 @@
     if (running) {
       return running;
     }
-    const task = fetchJson(`${GF_API}/${info.gfId}.json`).then((json) => {
+    const request = info.localUrl ? fetchJson(info.localUrl + "?check=" + Date.now(), true).then((source) => ({version: source.match(/^\/\/\s*@version\s+(\S+)/m)?.[1], code_url: info.localUrl})) : fetchJson(`${GF_API}/${info.gfId}.json`);
+    const task = request.then((json) => {
       const latest = String(json?.version || "").trim();
       if (!latest) {
         throw new Error("no version in response");
@@ -1565,7 +1575,8 @@
     if (info.forum) {
       links.appendChild(linkRow(info.forum, "Forum thread", "torn.com"));
     }
-    links.appendChild(linkRow(info.gfPage, "Greasy Fork", "greasyfork.org"));
+    if (info.localUrl) links.appendChild(linkRow("https://github.com/Nodrof/torn-userscripts", "Local version", "github.com"));
+    links.appendChild(linkRow(info.gfPage, "Original on Greasy Fork", "greasyfork.org"));
     modal.appendChild(links);
     const contact = el("p", { class: "hf-about-contact" });
     contact.appendChild(document.createTextNode("Bug or question? Message "));
@@ -4192,6 +4203,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
         }
         let useTypeFilter = true;
         let data = await tornApiFetch(baseUrl);
+        if (Number(data?.error?.code) === 5) return { success: false, error: "API rate limit persists after retries" };
         if (data.error || !data.log) {
           useTypeFilter = false;
           baseUrl = `https://api.torn.com/v2/user/log?key=${key}&limit=100&sort=desc`;
@@ -4212,6 +4224,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
           }
           if (data.error) {
             console.error("API Error:", data.error);
+            if (Number(data.error.code) === 5) return { success: false, error: "API rate limit persists after retries" };
             if (useTypeFilter && results.pagesScanned === 1) {
               useTypeFilter = false;
               baseUrl = `https://api.torn.com/v2/user/log?key=${key}&limit=100&sort=desc`;
@@ -4840,7 +4853,10 @@ P&L: ${formatMoney(trade.pnl)}`)) {
       });
     }
     async function tornApiFetch(url) {
-      if (new URL(url).hostname === "api.torn.com") await reserveTornApiCall();
+      if (new URL(url).hostname === "api.torn.com") return withTornRateLimit(() => tornApiFetchRaw(url));
+      return tornApiFetchRaw(url);
+    }
+    async function tornApiFetchRaw(url) {
       const xhr = resolveGmXhr();
       if (xhr) {
         return await new Promise((resolve, reject) => {
