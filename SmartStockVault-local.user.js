@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Smart Stock Vault - local
 // @namespace    smart.torn.tools
-// @version      10.3.1.5
+// @version      10.3.1.6
 // @updateURL    https://raw.githubusercontent.com/Nodrof/torn-userscripts/main/SmartStockVault-local.user.js
 // @downloadURL  https://raw.githubusercontent.com/Nodrof/torn-userscripts/main/SmartStockVault-local.user.js
 // @description  Stock vault for Torn — spread, rebalance, withdraw, P&L, blocks, swing trading. Smart series UI.
@@ -1217,8 +1217,8 @@
     }
   };
   function getCurrentVersion() {
-    if ("10.3.1.5") {
-      return "10.3.1.5";
+    if ("10.3.1.6") {
+      return "10.3.1.6";
     }
     try {
       if (typeof GM_info !== "undefined" && GM_info?.script?.version) {
@@ -8315,7 +8315,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
         await analyzeAllVaultStocks((msg) => status.html(`<span style="color:#ffd54f;">${msg}</span>`));
       }
       status.html('<span style="color:#ffd54f;">Calculating withdrawal plan...</span>');
-      const plan = calculateWithdrawPlan(stockGrossFromNet(targetAmount), vaultConfig.withdrawStrategy);
+      const plan = calculateWithdrawPlan(stockGrossFromNet(Math.ceil(targetAmount * 1.001)), vaultConfig.withdrawStrategy);
       if (plan.length === 0) {
         status.html('<span style="color:#ef5350;">Cannot withdraw - no available shares!</span>');
         setTimeout(() => status.html(""), 3e3);
@@ -8773,7 +8773,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
         const progressText = `Progress: ${completedCount}/${validPlan.length} trades completed`;
         $("#withdraw-progress").text(progressText);
         const netCash = stockNetFromGross(cashReceived);
-        $("#withdraw-cash-received").text(`Cash Received: ~${formatWithdrawMoney(netCash)}`);
+        $("#withdraw-cash-received").text(`Estimated Cash Received: ~${formatWithdrawMoney(netCash)}`);
       }
       function updateRowState(index, state, value = 0) {
         tradeStates[index] = state;
@@ -8798,7 +8798,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
       );
       let warningHtml = "";
       const shortfall = targetAmount - expectedCash;
-      if (shortfall > Math.max(1e3, targetAmount * 15e-4)) {
+      if (shortfall > 0) {
         warningHtml = `<div class="rebal-warning" style="background:#ff980022; border-color:#ff980055; color:#ffb74d;">
             \u26A0\uFE0F Only ~${formatWithdrawMoney(expectedCash)} net available (requested ${formatWithdrawMoney(targetAmount)})
         </div>`;
@@ -8846,7 +8846,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
                 <span class="rebal-summary-value">${formatWithdrawMoney(targetAmount)}</span>
             </div>
             <div class="rebal-summary-item">
-                <span class="rebal-summary-label">Expected Cash</span>
+                <span class="rebal-summary-label">Expected Cash (0.1% buffer target)</span>
                 <span class="rebal-summary-value" style="color:#8bc34a;">~${formatWithdrawMoney(expectedCash)}</span>
             </div>
         </div>
@@ -8856,7 +8856,7 @@ P&L: ${formatMoney(trade.pnl)}`)) {
             \u26A0\uFE0F Click the button to execute trades sequentially. Market prices may vary slightly.
         </div>
         <div class="rebal-status"><div class="rebal-status-stack"><div id="withdraw-progress" style="color:#ef5350; font-weight:bold;">Progress: 0/${validPlan.length} trades completed</div>${formatActionPLLine(estimateActionRealizedPL(validPlan), "withdraw-action-pl")}</div></div>
-        <div id="withdraw-cash-received" style="text-align:center; padding:5px; color:#8bc34a; font-weight:bold;">Cash Received: ~$0</div>
+        <div id="withdraw-cash-received" style="text-align:center; padding:5px; color:#8bc34a; font-weight:bold;">Estimated Cash Received: ~$0</div>
         <div class="rebal-actions">
             ${tradeQueue.length > 0 ? `<button id="withdraw-cycle-btn" class="alfa-main-btn" style="margin-right:10px;">Selling ${tradeQueue[0].symbol} (1/${tradeQueue.length})</button>` : ""}
             <button id="withdraw-cancel" class="alfa-main-btn" style="border-color:#888; color:#888;">Close</button>
