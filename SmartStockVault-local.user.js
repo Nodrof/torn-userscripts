@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Smart Stock Vault - local
 // @namespace    smart.torn.tools
-// @version      10.3.1.4
+// @version      10.3.1.5
 // @updateURL    https://raw.githubusercontent.com/Nodrof/torn-userscripts/main/SmartStockVault-local.user.js
 // @downloadURL  https://raw.githubusercontent.com/Nodrof/torn-userscripts/main/SmartStockVault-local.user.js
 // @description  Stock vault for Torn — spread, rebalance, withdraw, P&L, blocks, swing trading. Smart series UI.
@@ -1217,8 +1217,8 @@
     }
   };
   function getCurrentVersion() {
-    if ("10.3.1.4") {
-      return "10.3.1.4";
+    if ("10.3.1.5") {
+      return "10.3.1.5";
     }
     try {
       if (typeof GM_info !== "undefined" && GM_info?.script?.version) {
@@ -1284,7 +1284,7 @@
         method: "GET",
         url,
         timeout: CHECK_TIMEOUT_MS,
-        headers: { Accept: "application/json" },
+        headers: { Accept: raw ? "text/plain, */*" : "application/json" },
         onload: (res) => {
           try {
             if (res.status < 200 || res.status >= 300) {
@@ -1314,7 +1314,14 @@
         }
       });
     };
-    return viaFetch().catch(viaGm);
+    const bounded = (start) => {
+      let timer;
+      return Promise.race([
+        Promise.resolve().then(start),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Update check timed out")), CHECK_TIMEOUT_MS); })
+      ]).finally(() => clearTimeout(timer));
+    };
+    return bounded(viaFetch).catch(() => bounded(viaGm));
   }
   var inflight = /* @__PURE__ */ new Map();
   var listeners = /* @__PURE__ */ new Map();
@@ -1350,12 +1357,17 @@
         throw new Error("no version in response");
       }
       const installUrl = String(json?.code_url || info.gfPage);
-      setLocal(cacheKey(key), { latest, installUrl, checkedAt: Date.now() });
-      setLocal(failKey(key), 0);
-      return getCachedUpdate(key);
+      const state = { current: getCurrentVersion(), latest, installUrl, checkedAt: Date.now() };
+      state.hasUpdate = compareVersions(state.latest, state.current) > 0;
+      state.ahead = compareVersions(state.current, state.latest) > 0;
+      try {
+        setLocal(cacheKey(key), { latest, installUrl, checkedAt: state.checkedAt });
+        setLocal(failKey(key), 0);
+      } catch {}
+      return state;
     }).catch(() => {
-      setLocal(failKey(key), Date.now());
-      return cached;
+      try { setLocal(failKey(key), Date.now()); } catch {}
+      return null;
     }).then((state) => {
       inflight.delete(key);
       notify(key, state ?? null);
@@ -1616,7 +1628,7 @@
       }
       if (state.ahead) {
         status.textContent = "Not published yet";
-        status.title = `Greasy Fork has v${state.latest}`;
+        status.title = `Update source has v${state.latest}`;
         return;
       }
       status.textContent = "Up to date";
@@ -1628,6 +1640,8 @@
         if (overlay.isConnected) {
           render(state);
         }
+      }).catch(() => {
+        if (overlay.isConnected) render(null);
       });
     };
     checkBtn.addEventListener("click", () => runCheck(true));
