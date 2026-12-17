@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Smart Stock Vault - local
 // @namespace    smart.torn.tools
-// @version      10.3.1.6
+// @version      10.3.1.7
 // @updateURL    https://raw.githubusercontent.com/Nodrof/torn-userscripts/main/SmartStockVault-local.user.js
 // @downloadURL  https://raw.githubusercontent.com/Nodrof/torn-userscripts/main/SmartStockVault-local.user.js
 // @description  Stock vault for Torn — spread, rebalance, withdraw, P&L, blocks, swing trading. Smart series UI.
@@ -1217,8 +1217,8 @@
     }
   };
   function getCurrentVersion() {
-    if ("10.3.1.6") {
-      return "10.3.1.6";
+    if ("10.3.1.7") {
+      return "10.3.1.7";
     }
     try {
       if (typeof GM_info !== "undefined" && GM_info?.script?.version) {
@@ -10397,21 +10397,21 @@ P&L: ${formatMoney(trade.pnl)}`)) {
         totalBonus += parseInterest(dataPerks.education_perks);
         totalBonus += parseInterest(dataPerks.book_perks);
         let multi = 1 + totalBonus / 100;
-        let bankData = dataRates.bank;
-        if (bankData) {
-          ["1w", "2w", "1m", "2m", "3m"].forEach((term) => {
-            if (bankData[term]) {
-              let baseApr = parseFloat(bankData[term]);
-              let finalApr = baseApr * multi;
-              $(`#bank-${term}`).val(finalApr.toFixed(2)).trigger("change");
-              bankSettings["roi_" + term] = finalApr;
-            }
-          });
-          localStorage.setItem("alfa_advisor_bank", JSON.stringify(bankSettings));
-          fetchBtn.text("Updated!");
-        } else {
-          fetchBtn.text("No Data");
+        const bankData = dataRates.bank;
+        const terms = {"1w":7,"2w":14,"1m":30,"2m":60,"3m":90};
+        const rates = Object.entries(terms).map(([term, days]) => {
+          const raw = Array.isArray(bankData) ? bankData.find(row => Number(row.days) === days)?.rate : bankData?.[term];
+          return [term, Number(raw)];
+        });
+        if (dataPerks.error) throw new Error(dataPerks.error.error);
+        if (!rates.every(([, rate]) => Number.isFinite(rate) && rate > 0)) throw new Error("Missing or invalid bank rates");
+        for (const [term, rate] of rates) {
+          const finalApr = rate * multi;
+          $(`#bank-${term}`).val(finalApr.toFixed(2)).trigger("change");
+          bankSettings["roi_" + term] = finalApr;
         }
+        localStorage.setItem("alfa_advisor_bank", JSON.stringify(bankSettings));
+        fetchBtn.text("Updated!");
       } catch (e) {
         console.error("Bank Fetch Error:", e);
         fetchBtn.text("Error");
